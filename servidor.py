@@ -6,7 +6,10 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 4096
-
+@app.route("/")
+def index():
+    return "OK"
+    
 token = os.environ.get("API_TOKEN")
 if not token:
     raise RuntimeError("Configura API_TOKEN antes de iniciar el servicio")
