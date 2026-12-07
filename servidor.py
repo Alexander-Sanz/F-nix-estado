@@ -1,0 +1,30 @@
+import hmac
+import os
+import platform
+
+from flask import Flask, jsonify, request
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 4096
+
+token = os.environ.get("API_TOKEN")
+if not token:
+    raise RuntimeError("Configura API_TOKEN antes de iniciar el servicio")
+
+
+@app.post("/acciones")
+def acciones():
+    auth = request.headers.get("Authorization", "")
+    expected = f"Bearer {token}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        return jsonify(error="Autenticación requerida"), 401
+    if not request.is_json:
+        return jsonify(error="Se requiere application/json"), 415
+    if request.get_json(silent=True) != {"action": "status"}:
+        return jsonify(error="Se requiere la acción status"), 400
+    return jsonify(action="status", estado="activo", python=platform.python_version())
+
+
+@app.errorhandler(413)
+def demasiado_grande(error):
+    return jsonify(error="La petición supera los 4096 bytes"), 413
