@@ -10,6 +10,34 @@ app.config["MAX_CONTENT_LENGTH"] = 4096
 def index():
     return "OK"
     
+import urllib.request
+import json
+
+@app.route("/enviar", methods=["POST"])
+def enviar():
+    datos = request.get_json(silent=True) or {}
+    destino = datos.get("url")
+    mensaje = datos.get("mensaje", "")
+
+    if not destino:
+        return jsonify({"error": "Falta la 'url' de destino"}), 400
+
+    cuerpo = json.dumps({"mensaje": mensaje}).encode("utf-8")
+    peticion = urllib.request.Request(
+        destino,
+        data=cuerpo,
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(peticion, timeout=10) as respuesta:
+            return jsonify({
+                "estado": "enviado",
+                "codigo_http": respuesta.status
+            })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 token = os.environ.get("API_TOKEN")
 if not token:
     raise RuntimeError("Configura API_TOKEN antes de iniciar el servicio")
