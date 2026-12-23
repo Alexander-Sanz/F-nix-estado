@@ -137,7 +137,7 @@ def agente_catalogo(identificador, producto):
 def ordenes_v2():
     key = os.getenv("DOT_TOKEN")
     auth = request.headers.get("Authorization", "").encode()
-    if not key or not hmac.compare_digest(auth, ("Bearer "+key).encode()):
+    if not (key and hmac.compare_digest(auth, ("Bearer "+key).encode())) and not identidad_actions(auth):
         return jsonify(error="Autenticación requerida"), 401
     if not os.getenv("AGENTE_TOKEN"):
         return jsonify(error="Agente no configurado"), 503
@@ -189,3 +189,27 @@ def ordenes_v2():
         response = jsonify(recibo=receipt)
         response.headers["Cache-Control"]="no-store"
         return response
+
+
+import jwt
+
+ISSUER = "https://token.actions.githubusercontent.com"
+JWKS = jwt.PyJWKClient(ISSUER+"/.well-known/jwks", timeout=6)
+WORKFLOW = "Alexander-Sanz/F-nix-Prueba-eender/.github/workflows/fenix.yml@refs/heads/main"
+
+
+def identidad_actions(auth):
+    if not auth.startswith(b"GitHubOIDC ") or len(auth)>10000:
+        return False
+    try:
+        raw = auth.split(b" ",1)[1].decode("ascii")
+        signing = JWKS.get_signing_key_from_jwt(raw)
+        claims = jwt.decode(raw, signing.key, algorithms=["RS256"], issuer=ISSUER,
+            audience="https://f-nix-estado.onrender.com/v2/ordenes",
+            options={"require":["exp","iat","nbf","sub"]})
+        required = {"repository_id":"1490571480", "repository_visibility":"private",
+                    "actor_id":"180722048", "event_name":"issue_comment",
+                    "workflow_ref":WORKFLOW, "ref":"refs/heads/main"}
+        return all(claims.get(k)==v for k,v in required.items())
+    except (jwt.PyJWTError,ValueError,TypeError,KeyError):
+        return False
