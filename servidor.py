@@ -114,3 +114,78 @@ def ordenes():
             return jsonify(id=i,estado="completada")
         state = "completada" if row["completada"] else "recogida" if row["recogida"] else "pendiente"
         return jsonify(**dict(row),estado=state,origen="catalogo_prueba_fenix")
+
+# Consulta bajo demanda. La versión 1 sigue disponible para agentes externos.
+import json
+import hashlib
+
+STOCK_PRUEBA = dict(zip(CATALOGO, (3, 2)))
+
+
+def firma(datos):
+    key = os.environ["AGENTE_TOKEN"].encode()
+    payload = json.dumps(datos, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(key, b"fenix-recibo-v2:"+payload, hashlib.sha256).hexdigest()
+
+
+def agente_catalogo(identificador, producto):
+    return dict(id=identificador, producto=producto, stock=STOCK_PRUEBA[producto],
+                origen="catalogo_prueba_fenix", estado="completada")
+
+
+@app.post("/v2/ordenes")
+def ordenes_v2():
+    key = os.getenv("DOT_TOKEN")
+    auth = request.headers.get("Authorization", "").encode()
+    if not key or not hmac.compare_digest(auth, ("Bearer "+key).encode()):
+        return jsonify(error="Autenticación requerida"), 401
+    if not os.getenv("AGENTE_TOKEN"):
+        return jsonify(error="Agente no configurado"), 503
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="JSON inválido"), 400
+    i = data.get("id")
+    try:
+        if str(uuid.UUID(i, version=4)) != i:
+            raise ValueError
+    except (TypeError, ValueError, AttributeError):
+        return jsonify(error="UUID v4 inválido"), 400
+    op = data.get("accion")
+    if op == "crear" and set(data)=={"accion","id","producto"} and data["producto"] in CATALOGO:
+        product = data["producto"]
+    elif op == "consultar" and set(data)=={"accion","id"}:
+        product = None
+    elif op == "restaurar" and set(data)=={"accion","id","recibo"}:
+        receipt = data["recibo"]
+        if not isinstance(receipt,dict) or not isinstance(receipt.get("datos"),dict):
+            return jsonify(error="Recibo inválido"), 400
+        result = receipt["datos"]
+        if result.get("id") != i or not hmac.compare_digest(firma(result).encode(),str(receipt.get("firma")).encode()):
+            return jsonify(error="Recibo rechazado"), 403
+        product = result["producto"]
+    else:
+        return jsonify(error="Orden no admitida"), 400
+
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS catalog_jobs(id TEXT PRIMARY KEY, producto TEXT, recibo TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT producto,recibo FROM catalog_jobs WHERE id=?", (i,)).fetchone()
+        if row:
+            if product and product != row[0]:
+                return jsonify(error="ID ocupado"), 409
+            receipt = json.loads(row[1])
+            if op=="restaurar" and receipt!=data["recibo"]:
+                return jsonify(error="Recibo distinto"), 409
+        elif op=="consultar":
+            return jsonify(error="Sin registro local"), 404
+        else:
+            db.execute("INSERT INTO catalog_jobs VALUES(?,?,NULL)", (i,product))
+            if op=="crear":
+                start = time.time_ns()
+                result = agente_catalogo(i,product)
+                result.update(registrada_ns=start, completada_ns=time.time_ns())
+                receipt = dict(datos=result, firma=firma(result))
+            db.execute("UPDATE catalog_jobs SET recibo=? WHERE id=?", (json.dumps(receipt),i))
+        response = jsonify(recibo=receipt)
+        response.headers["Cache-Control"]="no-store"
+        return response
